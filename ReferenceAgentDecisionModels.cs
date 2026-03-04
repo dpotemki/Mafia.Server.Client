@@ -20,21 +20,24 @@ public sealed record ReferenceAgentDecision(
     string? ChatChannel = null,
     string? ChatText = null,
     string? PromptVersion = null,
-    string? PromptTemplate = null)
+    string? PromptTemplate = null,
+    ReferenceAgentLlmUsage? LlmUsage = null)
 {
     public static ReferenceAgentDecision Skip(
         string provider,
         string reason,
         double confidence = 1.0,
         string? promptVersion = null,
-        string? promptTemplate = null)
+        string? promptTemplate = null,
+        ReferenceAgentLlmUsage? llmUsage = null)
         => new(
             ReferenceAgentDecisionType.Skip,
             provider,
             reason,
             confidence,
             PromptVersion: promptVersion,
-            PromptTemplate: promptTemplate);
+            PromptTemplate: promptTemplate,
+            LlmUsage: llmUsage);
 
     public static ReferenceAgentDecision Command(
         string provider,
@@ -43,7 +46,8 @@ public sealed record ReferenceAgentDecision(
         string reason,
         double confidence = 0.5,
         string? promptVersion = null,
-        string? promptTemplate = null)
+        string? promptTemplate = null,
+        ReferenceAgentLlmUsage? llmUsage = null)
         => new(
             ReferenceAgentDecisionType.Command,
             provider,
@@ -52,7 +56,8 @@ public sealed record ReferenceAgentDecision(
             CommandType: commandType,
             CommandPayload: commandPayload,
             PromptVersion: promptVersion,
-            PromptTemplate: promptTemplate);
+            PromptTemplate: promptTemplate,
+            LlmUsage: llmUsage);
 
     public static ReferenceAgentDecision Chat(
         string provider,
@@ -61,7 +66,8 @@ public sealed record ReferenceAgentDecision(
         string reason,
         double confidence = 0.5,
         string? promptVersion = null,
-        string? promptTemplate = null)
+        string? promptTemplate = null,
+        ReferenceAgentLlmUsage? llmUsage = null)
         => new(
             ReferenceAgentDecisionType.Chat,
             provider,
@@ -70,8 +76,19 @@ public sealed record ReferenceAgentDecision(
             ChatChannel: channel,
             ChatText: text,
             PromptVersion: promptVersion,
-            PromptTemplate: promptTemplate);
+            PromptTemplate: promptTemplate,
+            LlmUsage: llmUsage);
 }
+
+public sealed record ReferenceAgentLlmUsage(
+    string RequestedModel,
+    string? ResponseModel,
+    int PromptTokens,
+    int CachedPromptTokens,
+    int CompletionTokens,
+    int TotalTokens,
+    string? PromptCacheKey,
+    double? EstimatedCostUsd);
 
 public sealed record ReferenceAgentChatMessageContext(
     long Seq,

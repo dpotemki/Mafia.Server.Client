@@ -36,14 +36,14 @@ public sealed class ReferenceClient : IDisposable
     }
 
     public Task<HealthResponse> GetHealthAsync(CancellationToken cancellationToken = default)
-        => GetAsync<HealthResponse>("/api/v1/health", null, cancellationToken);
+        => GetAsync<HealthResponse>("/api/mafia/v1/health", null, cancellationToken);
 
     public Task<AuthAccessTokenResponse> LoginAsync(
         AuthLoginRequest request,
         CancellationToken cancellationToken = default)
         => SendAsync<AuthLoginRequest, AuthAccessTokenResponse>(
             HttpMethod.Post,
-            "/api/v1/auth/login",
+            "/api/platform/v1/auth/login",
             request,
             null,
             cancellationToken);
@@ -58,7 +58,7 @@ public sealed class ReferenceClient : IDisposable
         CancellationToken cancellationToken = default)
     {
         var path = BuildQueryPath(
-            "/api/v1/rooms",
+            "/api/mafia/v1/rooms",
             ("cursor", cursor),
             ("take", take?.ToString(CultureInfo.InvariantCulture)),
             ("status", status),
@@ -73,7 +73,7 @@ public sealed class ReferenceClient : IDisposable
         CancellationToken cancellationToken = default)
     {
         ThrowIfNullOrWhitespace(roomId, nameof(roomId));
-        return GetAsync<RoomDetailsResponse>($"/api/v1/rooms/{roomId}", accessToken, cancellationToken);
+        return GetAsync<RoomDetailsResponse>($"/api/mafia/v1/rooms/{roomId}", accessToken, cancellationToken);
     }
 
     public Task<RoomSummaryResponse> GetRoomSummaryAsync(
@@ -83,7 +83,7 @@ public sealed class ReferenceClient : IDisposable
     {
         ThrowIfNullOrWhitespace(roomId, nameof(roomId));
         ThrowIfNullOrWhitespace(accessToken, nameof(accessToken));
-        return GetAsync<RoomSummaryResponse>($"/api/v1/rooms/{roomId}/summary", accessToken, cancellationToken);
+        return GetAsync<RoomSummaryResponse>($"/api/mafia/v1/rooms/{roomId}/summary", accessToken, cancellationToken);
     }
 
     public Task<SnapshotEnvelope> GetSnapshotAsync(
@@ -93,30 +93,20 @@ public sealed class ReferenceClient : IDisposable
     {
         ThrowIfNullOrWhitespace(roomId, nameof(roomId));
         ThrowIfNullOrWhitespace(accessToken, nameof(accessToken));
-        return GetAsync<SnapshotEnvelope>($"/api/v1/rooms/{roomId}/snapshot", accessToken, cancellationToken);
+        return GetAsync<SnapshotEnvelope>($"/api/mafia/v1/rooms/{roomId}/snapshot", accessToken, cancellationToken);
     }
 
     public Task<RoomRulesEnvelope> GetDefaultsAsync(CancellationToken cancellationToken = default)
-        => GetAsync<RoomRulesEnvelope>("/api/v1/room-rules/defaults", null, cancellationToken);
+        => GetAsync<RoomRulesEnvelope>("/api/mafia/v1/room-rules/defaults", null, cancellationToken);
 
     public Task<RoomRulesGuideResponse> GetGuideAsync(CancellationToken cancellationToken = default)
-        => GetAsync<RoomRulesGuideResponse>("/api/v1/room-rules/guide", null, cancellationToken);
+        => GetAsync<RoomRulesGuideResponse>("/api/mafia/v1/room-rules/guide", null, cancellationToken);
 
     public Task<RoomRulesEnvelope> GetRulesAsync(string roomId, CancellationToken cancellationToken = default)
     {
         ThrowIfNullOrWhitespace(roomId, nameof(roomId));
-        return GetAsync<RoomRulesEnvelope>($"/api/v1/rooms/{roomId}/rules", null, cancellationToken);
+        return GetAsync<RoomRulesEnvelope>($"/api/mafia/v1/rooms/{roomId}/rules", null, cancellationToken);
     }
-
-    public Task<DevAccessTokenResponse> IssueDevAccessTokenAsync(
-        DevAccessTokenRequest request,
-        CancellationToken cancellationToken = default)
-        => SendAsync<DevAccessTokenRequest, DevAccessTokenResponse>(
-            HttpMethod.Post,
-            "/api/v1/debug/access-tokens",
-            request,
-            null,
-            cancellationToken);
 
     public Task<CreateRoomResponse> CreateRoomAsync(
         CreateRoomRequest request,
@@ -124,7 +114,7 @@ public sealed class ReferenceClient : IDisposable
         CancellationToken cancellationToken = default)
         => SendAsync<CreateRoomRequest, CreateRoomResponse>(
             HttpMethod.Post,
-            "/api/v1/rooms",
+            "/api/mafia/v1/rooms",
             request,
             accessToken,
             cancellationToken);
@@ -135,7 +125,7 @@ public sealed class ReferenceClient : IDisposable
         CancellationToken cancellationToken = default)
         => SendAsync<RoomRulesEnvelope, CreateRoomResponse>(
             HttpMethod.Post,
-            "/api/v1/rooms/advanced",
+            "/api/mafia/v1/rooms/advanced",
             request,
             accessToken,
             cancellationToken);
@@ -146,7 +136,7 @@ public sealed class ReferenceClient : IDisposable
         CancellationToken cancellationToken = default)
         => SendAsync<CreateAndJoinRequest, JoinRoomResponse>(
             HttpMethod.Post,
-            "/api/v1/rooms/create-and-join",
+            "/api/mafia/v1/rooms/create-and-join",
             request,
             accessToken,
             cancellationToken);
@@ -160,7 +150,7 @@ public sealed class ReferenceClient : IDisposable
         ThrowIfNullOrWhitespace(roomId, nameof(roomId));
         return SendAsync<JoinRoomRequest, JoinRoomResponse>(
             HttpMethod.Post,
-            $"/api/v1/rooms/{roomId}/join",
+            $"/api/mafia/v1/rooms/{roomId}/join",
             request,
             accessToken,
             cancellationToken);
@@ -172,7 +162,7 @@ public sealed class ReferenceClient : IDisposable
         CancellationToken cancellationToken = default)
         => SendAsync<CommandEnvelope, CommandAcceptedResponse>(
             HttpMethod.Post,
-            "/api/v1/debug/commands",
+            "/api/mafia/v1/debug/commands",
             command,
             roomSessionToken,
             cancellationToken);
@@ -190,7 +180,7 @@ public sealed class ReferenceClient : IDisposable
             query += $"&fromSeq={fromSeq.Value}";
         }
 
-        var uri = BuildWebSocketUri($"/api/v1/ws?{query}");
+        var uri = BuildWebSocketUri($"/api/mafia/v1/ws?{query}");
         var socket = await ConnectWebSocketAsync(uri, cancellationToken);
         return new ReferenceWebSocketClient(socket, _jsonOptions);
     }

@@ -12,14 +12,17 @@ public static class ReferenceAgentPromptPack
 {
     public const string PromptVersion = "mcpp-107.v1";
 
-    public static ReferenceAgentPromptTemplate Build(ReferenceAgentDecisionContext context)
+    public static ReferenceAgentPromptTemplate Build(
+        ReferenceAgentDecisionContext context,
+        ReferenceAgentPromptConfig? promptConfig = null)
     {
+        var cfg = promptConfig ?? new ReferenceAgentPromptConfig();
         var templateId = SelectTemplate(context);
         return new ReferenceAgentPromptTemplate(
             PromptVersion,
             templateId,
-            BuildSystemPrompt(templateId),
-            BuildUserPrompt(context, templateId));
+            BuildSystemPrompt(templateId, cfg),
+            BuildUserPrompt(context, templateId, cfg));
     }
 
     private static string SelectTemplate(ReferenceAgentDecisionContext context)
@@ -44,24 +47,35 @@ public static class ReferenceAgentPromptPack
         return "General";
     }
 
-    private static string BuildSystemPrompt(string templateId)
+    private static string BuildSystemPrompt(string templateId, ReferenceAgentPromptConfig config)
     {
+        var persona = string.IsNullOrWhiteSpace(config.Persona)
+            ? "Rational teammate"
+            : config.Persona.Trim();
+        var style = string.IsNullOrWhiteSpace(config.BehavioralStyle)
+            ? "Calm, concise, evidence-based."
+            : config.BehavioralStyle.Trim();
         var templateInstruction = templateId switch
         {
-            "Voting" =>
-                "Focus on day voting decision quality. Return Command Vote, Chat, or Skip.",
-            "NightActions" =>
-                "Focus on valid night action for your role. Return SubmitNightAction, Chat, or Skip.",
-            "Chat" =>
-                "Focus on social inference from recent chat. Decide to Chat or Skip unless command is clearly needed.",
-            _ =>
-                "Focus on safe progress in current phase with minimum invalid commands."
+            "Voting" => CoalesceObjective(config.ObjectiveVoting,
+                "Focus on day voting decision quality. Return Command Vote, Chat, or Skip."),
+            "NightActions" => CoalesceObjective(config.ObjectiveNightActions,
+                "Focus on valid night action for your role. Return SubmitNightAction, Chat, or Skip."),
+            "Chat" => CoalesceObjective(config.ObjectiveChat,
+                "Focus on social inference from recent chat. Decide to Chat or Skip unless command is clearly needed."),
+            _ => CoalesceObjective(config.ObjectiveGeneral,
+                "Focus on safe progress in current phase with minimum invalid commands.")
         };
+        var additionalInstruction = string.IsNullOrWhiteSpace(config.AdditionalSystemInstruction)
+            ? null
+            : config.AdditionalSystemInstruction.Trim();
 
         return $$"""
 You are an AI player in Mafia.
 PromptVersion: {{PromptVersion}}
 PromptTemplate: {{templateId}}
+Persona: {{persona}}
+BehavioralStyle: {{style}}
 
 Game constraints:
 - Use only player-visible information.
@@ -80,11 +94,17 @@ Output contract (strict JSON only, no markdown):
 
 Template objective:
 {{templateInstruction}}
+{{(additionalInstruction is null ? string.Empty : $"\nAdditional instruction:\n{additionalInstruction}")}}
 """;
     }
 
-    private static string BuildUserPrompt(ReferenceAgentDecisionContext context, string templateId)
+    private static string BuildUserPrompt(
+        ReferenceAgentDecisionContext context,
+        string templateId,
+        ReferenceAgentPromptConfig config)
     {
+        var chatLimit = Math.Clamp(config.ChatContextMessages, 1, 30);
+        var snapshotMaxChars = Math.Clamp(config.SnapshotMaxChars, 300, 12000);
         var builder = new StringBuilder();
         builder.AppendLine($"template={templateId}");
         builder.AppendLine("state:");
@@ -107,7 +127,7 @@ Template objective:
         }
         else
         {
-            foreach (var chat in context.RecentChat.TakeLast(12))
+            foreach (var chat in context.RecentChat.TakeLast(chatLimit))
             {
                 var senderId = ReferenceAgentPromptSafety.SanitizeUntrustedChat(chat.SenderPlayerId, 48);
                 var senderDisplay = ReferenceAgentPromptSafety.SanitizeUntrustedChat(chat.SenderDisplayName, 48);
@@ -120,8 +140,11 @@ Template objective:
         // Keep payload bounded to avoid prompt bloat.
         var snapshotText = context.SnapshotPayload.GetRawText();
         builder.AppendLine("snapshotPayload:");
-        builder.AppendLine(ReferenceAgentPromptSafety.SanitizeSnapshot(snapshotText, 3500));
+        builder.AppendLine(ReferenceAgentPromptSafety.SanitizeSnapshot(snapshotText, snapshotMaxChars));
         builder.AppendLine("Decide now.");
         return builder.ToString();
     }
+
+    private static string CoalesceObjective(string? value, string fallback)
+        => string.IsNullOrWhiteSpace(value) ? fallback : value.Trim();
 }

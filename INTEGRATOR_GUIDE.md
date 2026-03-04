@@ -1,33 +1,121 @@
-# Integrator Guide (Manual / MCP / Agent)
+# Integrator Guide (Simple Path)
 
-This guide is for engineers who start from zero and need to run the reference client quickly.
+Этот гайд для интегратора, который хочет: заполнить конфиг и сразу запустить.
 
-## 1. Prerequisites
-- .NET SDK (same target as solution).
-- Running backend (`baseUrl` reachable).
-- Test users available for `/api/v1/auth/login`.
+## 1. Что нужно перед стартом
+- Запущенный backend Mafia.
+- .NET SDK (как в решении).
+- Доступный пользователь для логина или готовый access token.
 
-## 2. Quickstart: Manual mode (`REST + WS`)
-1. Configure `tools/Mafia.Server.ReferenceClient/reference-client.config.json`:
-   - `baseUrl`,
-   - `userId` / `password`.
-2. Run:
+## 2. Где настраивать
+Базовый файл:
+- `tools/Mafia.Server.ReferenceClient/appsettings.json`
+
+Опциональный overlay-файл:
+- `tools/Mafia.Server.ReferenceClient/appsettings.advanced.json`
+
+Принцип:
+- Все настройки в конфиге.
+- Переменные окружения не обязательны.
+- Секреты заполняет тот, кто запускает проект, прямо в своем конфиге.
+
+Рекомендуемый путь:
+1. Заполнить `appsettings.json`.
+2. Запустить проект.
+3. Если нужна тонкая настройка, править `appsettings.advanced.json` (он подхватится автоматически).
+
+Примечание:
+- `appsettings.advanced.json` в репозитории содержит дефолтные значения и не обязателен к изменению для первого запуска.
+
+## 3. Минимум полей, чтобы завести проект
+Обязательно заполнить:
+- `server.url`
+- `auth.mode`
+- либо `auth.user` + `auth.password`, либо `auth.token`
+- `bot.role`
+- `ai.enabled`
+
+## 4. Режимы запуска
+`sample` (демо HTTP + WS):
 ```bash
 dotnet run --project tools/Mafia.Server.ReferenceClient
 ```
-3. Validate flow:
-   - login,
-   - create room,
-   - join room,
-   - player WS snapshot/event stream.
 
-## 3. Quickstart: MCP mode (`stdio`)
-Run local MCP server:
+`mcp` (локальный stdio MCP server):
 ```bash
-dotnet run --project tools/Mafia.Server.ReferenceClient -- --mode mcp --config tools/Mafia.Server.ReferenceClient/reference-client.config.json
+dotnet run --project tools/Mafia.Server.ReferenceClient -- --mode mcp --config tools/Mafia.Server.ReferenceClient/appsettings.json
 ```
 
-Available player-only tools:
+`agent`:
+```bash
+dotnet run --project tools/Mafia.Server.ReferenceClient -- --mode agent --config tools/Mafia.Server.ReferenceClient/appsettings.json
+```
+
+## 5. Быстрые профили
+Профиль "дешево и стабильно":
+```json
+{
+  "ai": {
+    "enabled": false
+  },
+  "bot": {
+    "style": "balanced"
+  }
+}
+```
+
+Профиль "LLM, но бюджетно":
+```json
+{
+  "ai": {
+    "enabled": true,
+    "quality": "cheap",
+    "apiKey": "YOUR_OPENAI_API_KEY"
+  }
+}
+```
+
+Профиль host:
+```json
+{
+  "bot": {
+    "role": "host",
+    "autoReady": true,
+    "autoStartIfHost": true
+  }
+}
+```
+
+Профиль joiner:
+```json
+{
+  "bot": {
+    "role": "joiner",
+    "roomName": "Reference Room"
+  }
+}
+```
+
+## 6. Как выбрать модель и не сжечь бюджет
+- `ai.enabled=false` -> модель не используется.
+- `ai.enabled=true` + `quality=cheap` -> самый безопасный старт по цене.
+- `quality=balanced` -> лучше качество голосований, выше цена.
+- `quality=high` -> максимальное качество, самая высокая цена.
+
+Рекомендованный порядок:
+1. Сначала проверить продукт на rules (`ai.enabled=false`).
+2. Потом включить `cheap` и сравнить метрики.
+3. Только потом решать, нужен ли `balanced/high`.
+
+## 7. Что делает prompt-инженер в конфиге
+Опциональный блок `advanced`:
+- `advanced.prompt.*` задает persona, стиль и цели.
+- `advanced.decisionPolicy.*` задает ограничения действий LLM по фазам.
+
+Это позволяет менять поведение агента без правок кода.
+
+## 8. MCP surface
+Доступны только player tools:
 - `auth_login`
 - `rooms_list`
 - `room_create`
@@ -36,110 +124,12 @@ Available player-only tools:
 - `command_send`
 - `ws_pull_events`
 
-No admin tools are exposed in client MCP mode.
+Admin/debug tools не экспонируются в MCP.
 
-## 4. Quickstart: Agent mode (`host` / `joiner`)
-Host:
+## 9. Проверка после изменений
 ```bash
-dotnet run --project tools/Mafia.Server.ReferenceClient -- --mode agent --agent-role host --config tools/Mafia.Server.ReferenceClient/reference-client.config.json
+dotnet test src/Games/Mafia/Mafia.Server.Integration.Tests/Mafia.Server.Integration.Tests.csproj --filter "ReferenceClientAppSettingsMapperTests|ReferenceClientContractTests|RoomE2eTests"
 ```
 
-Joiner:
-```bash
-dotnet run --project tools/Mafia.Server.ReferenceClient -- --mode agent --agent-role joiner --room-id <roomId> --config tools/Mafia.Server.ReferenceClient/reference-client.config.json
-```
-
-Artifacts are written when enabled:
-- `agent.saveDiagnosticsArtifact = true`
-- output folder: `agent.diagnosticsDirectory`
-
-## 5. Agent decision providers (`rules` / `llm`)
-
-### `rules` (default)
-- deterministic rule-based fallback logic.
-
-### `llm`
-- OpenAI-compatible endpoint (`/v1/chat/completions`).
-- `apiKeyEnv` supports:
-  - environment variable name (recommended),
-  - direct key literal (dev-only convenience).
-- invalid LLM output or provider failure => fallback to `rules`.
-
-Config example:
-```json
-{
-  "agent": {
-    "decisionProvider": "Llm",
-    "decisionRetryBudget": 1,
-    "llm": {
-      "provider": "OpenAICompatible",
-      "baseUrl": "https://api.openai.com",
-      "model": "gpt-4.1-mini",
-      "apiKeyEnv": "OPENAI_API_KEY",
-      "timeoutMs": 5000,
-      "temperature": 0.2,
-      "maxTokens": 300
-    }
-  }
-}
-```
-
-## 6. Host/Joiner config templates
-
-### Host profile
-```json
-{
-  "agent": {
-    "role": "Host",
-    "autoReady": true,
-    "autoStartIfHost": true
-  }
-}
-```
-
-### Joiner profile
-```json
-{
-  "agent": {
-    "role": "Joiner",
-    "roomNameFilter": "Reference Room",
-    "discoverTimeoutSeconds": 120
-  }
-}
-```
-
-## 7. Prompt/safety behavior
-- Prompt pack version: `mcpp-107.v1`.
-- Templates: `Voting`, `NightActions`, `Chat`, `General`.
-- Untrusted chat is sanitized before model call.
-- Secret/token-like data is redacted in diagnostics logs.
-- Chat send rate guards:
-  - `chatDecisionEnabled`,
-  - `chatMinIntervalMs`,
-  - `chatMaxMessagesPerPhase`.
-
-## 8. Out of Scope (integrator-owned)
-- tournament orchestration,
-- room fleet scheduling,
-- cross-table matchmaking logic,
-- external policy engines around the client.
-
-Reference client provides core transport + MCP tools + agent runtime, but not orchestration platform.
-
-## 9. Troubleshooting
-- Reconnect:
-  - use `ws_pull_events` with `fromSeq`,
-  - verify `lastSeenSeq` continuity in outputs.
-- Model timeout/fallback:
-  - increase `llm.timeoutMs`,
-  - adjust `decisionRetryBudget`,
-  - check timeline entries `DecisionProviderRetry` / `DecisionProvider:fallback`.
-- Chat policy conflicts:
-  - verify game phase supports chat,
-  - check `DecisionGate` entries (phase/rate limits),
-  - tune `chatMinIntervalMs` and `chatMaxMessagesPerPhase`.
-
-## 10. Extension points
-- Replace decision strategy by providing another decision provider.
-- Override prompts/templates by extending prompt pack module.
-- Consume diagnostics artifacts for offline evaluation pipelines.
+## 10. Детальный разбор всех полей
+- `tools/Mafia.Server.ReferenceClient/APPSETTINGS_FIELD_GUIDE.md`

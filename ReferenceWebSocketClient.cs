@@ -125,17 +125,28 @@ public sealed class ReferenceWebSocketClient : IAsyncDisposable
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdown.Token);
         timeoutCts.CancelAfter(timeout);
 
-        while (await _messages.Reader.WaitToReadAsync(timeoutCts.Token))
+        try
         {
-            while (_messages.Reader.TryRead(out var message))
+            while (await _messages.Reader.WaitToReadAsync(timeoutCts.Token))
             {
-                if (predicate(message))
+                while (_messages.Reader.TryRead(out var message))
                 {
-                    return message;
-                }
+                    if (predicate(message))
+                    {
+                        return message;
+                    }
 
-                AddToBacklog(message);
+                    AddToBacklog(message);
+                }
             }
+        }
+        catch (OperationCanceledException) when (
+            timeoutCts.IsCancellationRequested
+            && !cancellationToken.IsCancellationRequested
+            && !_shutdown.IsCancellationRequested)
+        {
+            // Timeout for this wait operation is not a connection failure.
+            throw new TimeoutException("Timed out waiting for message.");
         }
 
         throw new TimeoutException("Timed out waiting for message.");

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Mafia.Server.ReferenceClient;
 
 var cli = CliOptions.Parse(args);
@@ -62,7 +63,7 @@ static async Task<int> RunMcpAsync(CliOptions cli)
 
     var baseUrl = !string.IsNullOrWhiteSpace(cli.BaseUrl)
         ? cli.BaseUrl
-        : Environment.GetEnvironmentVariable("REFERENCE_CLIENT_BASE_URL") ?? config.BaseUrl;
+        : config.BaseUrl;
 
     if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var baseUri))
     {
@@ -149,10 +150,10 @@ static async Task<string> ResolveAccessTokenAsync(ReferenceClient client, Refere
         return config.AccessToken;
     }
 
-    if (config.UseDevAccessToken)
+    if (string.IsNullOrWhiteSpace(config.UserId) || string.IsNullOrWhiteSpace(config.Password))
     {
-        var issued = await client.IssueDevAccessTokenAsync(new DevAccessTokenRequest(config.UserId, config.IsAdmin));
-        return issued.AccessToken;
+        throw new InvalidOperationException(
+            "Auth is not configured. Set either auth.token (token mode) or auth.user/auth.password (login mode).");
     }
 
     var login = await client.LoginAsync(new AuthLoginRequest(config.UserId, config.Password));
@@ -163,18 +164,18 @@ static bool TryLoadConfig(string configPath, out ReferenceClientConfig config, o
 {
     config = new ReferenceClientConfig();
     error = string.Empty;
+    var resolvedPath = ResolveConfigPath(configPath);
 
-    if (!File.Exists(configPath))
+    if (!File.Exists(resolvedPath))
     {
-        error = $"Config not found: {configPath}";
+        error = $"Config not found: {resolvedPath}";
         return false;
     }
 
     try
     {
-        var json = File.ReadAllText(configPath);
-        config = JsonSerializer.Deserialize<ReferenceClientConfig>(json, ReferenceJson.Options)
-            ?? new ReferenceClientConfig();
+        var json = LoadConfigJson(resolvedPath);
+        config = ParseConfig(json);
         return true;
     }
     catch (Exception ex) when (ex is JsonException or IOException)
@@ -182,6 +183,147 @@ static bool TryLoadConfig(string configPath, out ReferenceClientConfig config, o
         error = $"Failed to read config: {ex.Message}";
         return false;
     }
+}
+
+static string LoadConfigJson(string resolvedPath)
+{
+    var baseJson = File.ReadAllText(resolvedPath);
+    var baseNode = JsonNode.Parse(baseJson) as JsonObject
+        ?? throw new JsonException($"Base config must be a JSON object: {resolvedPath}");
+    if (!LooksLikeSimplifiedAppSettingsObject(baseNode))
+    {
+        return baseJson;
+    }
+
+    var overlayPath = ResolveAdvancedOverlayPath(resolvedPath);
+    if (overlayPath is null || !File.Exists(overlayPath))
+    {
+        return baseJson;
+    }
+
+    var overlayJson = File.ReadAllText(overlayPath);
+    var overlayNode = JsonNode.Parse(overlayJson) as JsonObject
+        ?? throw new JsonException($"Advanced config must be a JSON object: {overlayPath}");
+
+    MergeJsonObjects(baseNode, overlayNode);
+    return baseNode.ToJsonString();
+}
+
+static string? ResolveAdvancedOverlayPath(string resolvedPath)
+{
+    var fileName = Path.GetFileName(resolvedPath);
+    if (!fileName.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+    {
+        return null;
+    }
+
+    if (fileName.EndsWith(".advanced.json", StringComparison.OrdinalIgnoreCase))
+    {
+        return null;
+    }
+
+    var stem = fileName[..^".json".Length];
+    var overlayFileName = $"{stem}.advanced.json";
+    var directory = Path.GetDirectoryName(resolvedPath);
+    return string.IsNullOrWhiteSpace(directory)
+        ? overlayFileName
+        : Path.Combine(directory, overlayFileName);
+}
+
+static void MergeJsonObjects(JsonObject target, JsonObject overlay)
+{
+    foreach (var entry in overlay)
+    {
+        if (entry.Value is JsonObject overlayObject
+            && target[entry.Key] is JsonObject targetObject)
+        {
+            MergeJsonObjects(targetObject, overlayObject);
+            continue;
+        }
+
+        target[entry.Key] = entry.Value?.DeepClone();
+    }
+}
+
+static ReferenceClientConfig ParseConfig(string json)
+{
+    using var doc = JsonDocument.Parse(json);
+    var root = doc.RootElement;
+    if (LooksLikeSimplifiedAppSettings(root))
+    {
+        var appSettings = JsonSerializer.Deserialize<ReferenceClientAppSettings>(json, ReferenceJson.Options)
+            ?? new ReferenceClientAppSettings();
+        return ReferenceClientAppSettingsMapper.ToRuntimeConfig(appSettings);
+    }
+
+    return JsonSerializer.Deserialize<ReferenceClientConfig>(json, ReferenceJson.Options)
+        ?? new ReferenceClientConfig();
+}
+
+static bool LooksLikeSimplifiedAppSettings(JsonElement root)
+{
+    if (root.ValueKind != JsonValueKind.Object)
+    {
+        return false;
+    }
+
+    return HasProperty(root, "server")
+           || HasProperty(root, "auth")
+           || HasProperty(root, "bot")
+           || HasProperty(root, "ai");
+}
+
+static bool LooksLikeSimplifiedAppSettingsObject(JsonObject root)
+    => HasPropertyObject(root, "server")
+       || HasPropertyObject(root, "auth")
+       || HasPropertyObject(root, "bot")
+       || HasPropertyObject(root, "ai");
+
+static bool HasProperty(JsonElement root, string propertyName)
+{
+    foreach (var property in root.EnumerateObject())
+    {
+        if (string.Equals(property.Name, propertyName, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static bool HasPropertyObject(JsonObject root, string propertyName)
+{
+    foreach (var property in root)
+    {
+        if (string.Equals(property.Key, propertyName, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static string ResolveConfigPath(string configPath)
+{
+    if (Path.IsPathRooted(configPath))
+    {
+        return configPath;
+    }
+
+    if (File.Exists(configPath))
+    {
+        return configPath;
+    }
+
+    var appBasePath = Path.Combine(AppContext.BaseDirectory, configPath);
+    if (File.Exists(appBasePath))
+    {
+        return appBasePath;
+    }
+
+    return configPath;
 }
 
 internal enum ClientMode
@@ -201,7 +343,7 @@ internal sealed record CliOptions(
     public static CliOptions Parse(string[] args)
     {
         var mode = ClientMode.Sample;
-        var configPath = "reference-client.config.json";
+        var configPath = "appsettings.json";
         string? baseUrl = null;
         string? roomId = null;
         string? agentRole = null;

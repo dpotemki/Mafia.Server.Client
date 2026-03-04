@@ -151,10 +151,6 @@ public sealed record RoomSummaryResponse(
     DateTime ServerTimeUtc,
     int SchemaVersion);
 
-public sealed record DevAccessTokenRequest(string? UserId, bool IsAdmin);
-
-public sealed record DevAccessTokenResponse(string AccessToken, string UserId, bool IsAdmin);
-
 public sealed record AuthLoginRequest(string UserId, string Password);
 
 public sealed record AuthAccessTokenResponse(

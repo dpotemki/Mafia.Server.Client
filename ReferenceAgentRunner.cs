@@ -21,6 +21,13 @@ public sealed record ReferenceAgentRunResult(
     int DecisionCount,
     double DecisionLatencyAvgMs,
     double DecisionLatencyP95Ms,
+    int LlmDecisionCount,
+    int LlmPromptTokens,
+    int LlmCachedPromptTokens,
+    int LlmCompletionTokens,
+    int LlmTotalTokens,
+    double LlmEstimatedCostUsd,
+    double LlmEstimatedCostPerDecisionUsd,
     int ReconnectAttempts,
     int ReconnectSuccesses,
     double ReconnectSuccessRate,
@@ -225,6 +232,7 @@ public sealed class ReferenceAgentRunner
         var decisionStarted = Stopwatch.GetTimestamp();
         try
         {
+            var decisionPolicy = config.Agent.DecisionPolicy;
             var snapshot = await _client.GetSnapshotAsync(session.RoomId, session.AccessToken, cancellationToken);
             state.ApplySnapshot(snapshot);
             _metrics.RecordSnapshotPoll();
@@ -316,7 +324,8 @@ public sealed class ReferenceAgentRunner
 
             if (state.MainPhase == "Day" && state.SubPhase == "Voting")
             {
-                if (state.HasTimeForCommand(TimeSpan.FromMilliseconds(1500)))
+                var minVoteRemainingMs = Math.Clamp(decisionPolicy.MinVoteCommandRemainingMs, 0, 60_000);
+                if (state.HasTimeForCommand(TimeSpan.FromMilliseconds(minVoteRemainingMs)))
                 {
                     var voteTarget = PickVoteTarget(state);
                     if (!string.IsNullOrWhiteSpace(voteTarget)
@@ -337,7 +346,8 @@ public sealed class ReferenceAgentRunner
 
             if (state.MainPhase == "Night" && state.SubPhase == "NightActions" && !state.SelfNightActionSubmitted)
             {
-                if (!state.HasTimeForCommand(TimeSpan.FromMilliseconds(700)))
+                var minNightActionRemainingMs = Math.Clamp(decisionPolicy.MinNightActionRemainingMs, 0, 60_000);
+                if (!state.HasTimeForCommand(TimeSpan.FromMilliseconds(minNightActionRemainingMs)))
                 {
                     return;
                 }
@@ -412,6 +422,11 @@ public sealed class ReferenceAgentRunner
             try
             {
                 var decision = await primaryDecisionProvider.DecideAsync(context, cancellationToken);
+                if (decision.LlmUsage is not null)
+                {
+                    _metrics.RecordLlmUsage(decision.LlmUsage);
+                }
+
                 _metrics.AddTimeline(new ReferenceAgentTimelineEntry(
                     DateTime.UtcNow,
                     Kind: "Decision",
@@ -475,13 +490,14 @@ public sealed class ReferenceAgentRunner
                 return false;
             case ReferenceAgentDecisionType.Chat:
             {
+                var decisionPolicy = agentConfig.DecisionPolicy;
                 if (!agentConfig.ChatDecisionEnabled)
                 {
                     AddDecisionGateTimeline(state, decision, "chat-disabled", "chat decisions disabled by config");
                     return true;
                 }
 
-                if (!CanSendChatInCurrentState(state))
+                if (!CanSendChatInCurrentState(state, decisionPolicy))
                 {
                     AddDecisionGateTimeline(state, decision, "chat-phase-gate", "chat not allowed in current status/phase");
                     return false;
@@ -493,7 +509,8 @@ public sealed class ReferenceAgentRunner
                     return false;
                 }
 
-                if (state.MainPhase == "Day"
+                if (decisionPolicy.RequireVoteBeforeChatInVoting
+                    && state.MainPhase == "Day"
                     && state.SubPhase == "Voting"
                     && string.IsNullOrWhiteSpace(state.SelfVoteTarget))
                 {
@@ -501,10 +518,21 @@ public sealed class ReferenceAgentRunner
                     return false;
                 }
 
-                if (!state.HasTimeForCommand(TimeSpan.FromMilliseconds(1200)))
+                var minChatRemainingMs = Math.Clamp(decisionPolicy.MinChatRemainingMs, 0, 60_000);
+                if (!state.HasTimeForCommand(TimeSpan.FromMilliseconds(minChatRemainingMs)))
                 {
                     AddDecisionGateTimeline(state, decision, "chat-time-gate", "phase is about to switch; skip chat send");
                     return true;
+                }
+
+                if (!IsLlmCommandAllowedByPolicy(decisionPolicy, "SendChatMessage"))
+                {
+                    AddDecisionGateTimeline(
+                        state,
+                        decision,
+                        "chat-policy-gate",
+                        "SendChatMessage is not allowed by decisionPolicy.llmAllowedCommandTypes");
+                    return false;
                 }
 
                 if (!TryAcquireChatPermit(state, agentConfig, out var denyReason))
@@ -534,15 +562,30 @@ public sealed class ReferenceAgentRunner
             }
             case ReferenceAgentDecisionType.Command:
             {
+                var decisionPolicy = agentConfig.DecisionPolicy;
                 if (string.IsNullOrWhiteSpace(decision.CommandType) || decision.CommandPayload is null)
                 {
                     AddDecisionGateTimeline(state, decision, "command-invalid", "missing commandType or payload");
                     return false;
                 }
 
+                if (!IsLlmCommandAllowedByPolicy(decisionPolicy, decision.CommandType))
+                {
+                    var allowed = decisionPolicy.LlmAllowedCommandTypes is { Length: > 0 }
+                        ? string.Join(", ", decisionPolicy.LlmAllowedCommandTypes)
+                        : "<all>";
+                    AddDecisionGateTimeline(
+                        state,
+                        decision,
+                        "command-policy-gate",
+                        $"command '{decision.CommandType}' is not allowed by decisionPolicy.llmAllowedCommandTypes=[{allowed}]");
+                    return false;
+                }
+
                 if (state.Status == "Lobby"
                     && (string.Equals(decision.CommandType, "SetReady", StringComparison.Ordinal)
-                        || string.Equals(decision.CommandType, "StartGame", StringComparison.Ordinal)))
+                        || string.Equals(decision.CommandType, "StartGame", StringComparison.Ordinal))
+                    && !decisionPolicy.LlmCanControlLobbyCommands)
                 {
                     AddDecisionGateTimeline(
                         state,
@@ -552,7 +595,7 @@ public sealed class ReferenceAgentRunner
                     return false;
                 }
 
-                if (!CanSendCommandByGate(state, decision.CommandType))
+                if (!CanSendCommandByGate(state, decision.CommandType, decisionPolicy))
                 {
                     AddDecisionGateTimeline(state, decision, "command-phase-gate", $"command '{decision.CommandType}' is not allowed now");
                     return false;
@@ -753,11 +796,11 @@ public sealed class ReferenceAgentRunner
         return true;
     }
 
-    private static bool CanSendChatInCurrentState(AgentRuntimeState state)
+    private static bool CanSendChatInCurrentState(AgentRuntimeState state, ReferenceAgentDecisionPolicyConfig decisionPolicy)
     {
         if (state.Status == "Lobby")
         {
-            return true;
+            return decisionPolicy.ChatAllowedInLobby;
         }
 
         if (state.Status != "InGame")
@@ -765,29 +808,63 @@ public sealed class ReferenceAgentRunner
             return false;
         }
 
-        if (state.MainPhase == "Day" && (state.SubPhase == "Discussion" || state.SubPhase == "Voting"))
+        if (state.MainPhase == "Day" && state.SubPhase == "Discussion")
         {
-            return true;
+            return decisionPolicy.ChatAllowedInDayDiscussion;
+        }
+
+        if (state.MainPhase == "Day" && state.SubPhase == "Voting")
+        {
+            return decisionPolicy.ChatAllowedInDayVoting;
+        }
+
+        if (state.MainPhase == "Night")
+        {
+            return decisionPolicy.ChatAllowedInNight;
         }
 
         return false;
     }
 
-    private static bool CanSendCommandByGate(AgentRuntimeState state, string commandType)
+    private static bool CanSendCommandByGate(
+        AgentRuntimeState state,
+        string commandType,
+        ReferenceAgentDecisionPolicyConfig decisionPolicy)
     {
         return commandType switch
         {
-            "SetReady" => state.Status == "Lobby",
-            "StartGame" => state.Status == "Lobby",
-            "SetPhaseReady" => state.Status == "InGame" && state.PhaseReadyEnabled && !state.IsSelfPhaseReady,
+            "SetReady" => decisionPolicy.LlmCanControlLobbyCommands && state.Status == "Lobby",
+            "StartGame" => decisionPolicy.LlmCanControlLobbyCommands && state.Status == "Lobby",
+            "SetPhaseReady" => decisionPolicy.LlmCanIssueSetPhaseReady
+                               && state.Status == "InGame"
+                               && state.PhaseReadyEnabled
+                               && !state.IsSelfPhaseReady,
             "Vote" => state.Status == "InGame" && state.MainPhase == "Day" && state.SubPhase == "Voting",
             "SubmitNightAction" => state.Status == "InGame"
                                    && state.MainPhase == "Night"
                                    && state.SubPhase == "NightActions"
                                    && !state.SelfNightActionSubmitted,
-            "SendChatMessage" => CanSendChatInCurrentState(state),
+            "SendChatMessage" => CanSendChatInCurrentState(state, decisionPolicy),
             _ => false
         };
+    }
+
+    private static bool IsLlmCommandAllowedByPolicy(
+        ReferenceAgentDecisionPolicyConfig decisionPolicy,
+        string commandType)
+    {
+        if (string.IsNullOrWhiteSpace(commandType))
+        {
+            return false;
+        }
+
+        var allowList = decisionPolicy.LlmAllowedCommandTypes;
+        if (allowList is null || allowList.Length == 0)
+        {
+            return true;
+        }
+
+        return allowList.Any(item => string.Equals(item?.Trim(), commandType, StringComparison.OrdinalIgnoreCase));
     }
 
     private async Task<bool> SendCommandAsync(
@@ -1024,6 +1101,9 @@ public sealed class ReferenceAgentRunner
             ? 100d
             : (_metrics.ReconnectSuccesses * 100d) / _metrics.ReconnectAttempts;
         var (decisionAvg, decisionP95) = _metrics.GetDecisionLatencyStats();
+        var llmAverageCostPerDecision = _metrics.LlmDecisionCount == 0
+            ? 0d
+            : _metrics.LlmEstimatedCostUsd / _metrics.LlmDecisionCount;
         var timeline = _metrics.GetTimeline();
 
         return new ReferenceAgentRunResult(
@@ -1042,6 +1122,13 @@ public sealed class ReferenceAgentRunner
             DecisionCount: _metrics.DecisionCount,
             DecisionLatencyAvgMs: Math.Round(decisionAvg, 2, MidpointRounding.AwayFromZero),
             DecisionLatencyP95Ms: Math.Round(decisionP95, 2, MidpointRounding.AwayFromZero),
+            LlmDecisionCount: _metrics.LlmDecisionCount,
+            LlmPromptTokens: _metrics.LlmPromptTokens,
+            LlmCachedPromptTokens: _metrics.LlmCachedPromptTokens,
+            LlmCompletionTokens: _metrics.LlmCompletionTokens,
+            LlmTotalTokens: _metrics.LlmTotalTokens,
+            LlmEstimatedCostUsd: Math.Round(_metrics.LlmEstimatedCostUsd, 8, MidpointRounding.AwayFromZero),
+            LlmEstimatedCostPerDecisionUsd: Math.Round(llmAverageCostPerDecision, 8, MidpointRounding.AwayFromZero),
             ReconnectAttempts: _metrics.ReconnectAttempts,
             ReconnectSuccesses: _metrics.ReconnectSuccesses,
             ReconnectSuccessRate: Math.Round(reconnectRate, 2, MidpointRounding.AwayFromZero),
@@ -1191,7 +1278,22 @@ public sealed class ReferenceAgentRunner
         var reason = Truncate(decision.Reason, 140);
         var promptVersion = string.IsNullOrWhiteSpace(decision.PromptVersion) ? "n/a" : decision.PromptVersion;
         var promptTemplate = string.IsNullOrWhiteSpace(decision.PromptTemplate) ? "n/a" : decision.PromptTemplate;
-        return $"promptVersion={promptVersion}; promptTemplate={promptTemplate}; reason={reason}";
+        if (decision.LlmUsage is null)
+        {
+            return $"promptVersion={promptVersion}; promptTemplate={promptTemplate}; reason={reason}";
+        }
+
+        var usage = decision.LlmUsage;
+        var model = string.IsNullOrWhiteSpace(usage.ResponseModel)
+            ? usage.RequestedModel
+            : usage.ResponseModel;
+        var cacheKey = string.IsNullOrWhiteSpace(usage.PromptCacheKey)
+            ? "n/a"
+            : Truncate(usage.PromptCacheKey, 60);
+        var cost = usage.EstimatedCostUsd.HasValue
+            ? usage.EstimatedCostUsd.Value.ToString("0.########", CultureInfo.InvariantCulture)
+            : "n/a";
+        return $"promptVersion={promptVersion}; promptTemplate={promptTemplate}; model={model}; tokens={usage.PromptTokens}/{usage.CachedPromptTokens}/{usage.CompletionTokens}/{usage.TotalTokens}; cacheKey={cacheKey}; estCostUsd={cost}; reason={reason}";
     }
 
     private void AddDecisionGateTimeline(
@@ -1239,12 +1341,10 @@ public sealed class ReferenceAgentRunner
             return config.AccessToken;
         }
 
-        if (config.UseDevAccessToken)
+        if (string.IsNullOrWhiteSpace(config.UserId) || string.IsNullOrWhiteSpace(config.Password))
         {
-            var issued = await client.IssueDevAccessTokenAsync(
-                new DevAccessTokenRequest(config.UserId, config.IsAdmin),
-                cancellationToken);
-            return issued.AccessToken;
+            throw new InvalidOperationException(
+                "Auth is not configured. Set either auth.token (token mode) or auth.user/auth.password (login mode).");
         }
 
         var login = await client.LoginAsync(
@@ -1276,6 +1376,12 @@ public sealed class ReferenceAgentRunner
         public int ReconnectSuccesses { get; private set; }
         public int WsMessagesReceived { get; private set; }
         public int SnapshotPolls { get; private set; }
+        public int LlmDecisionCount { get; private set; }
+        public int LlmPromptTokens { get; private set; }
+        public int LlmCachedPromptTokens { get; private set; }
+        public int LlmCompletionTokens { get; private set; }
+        public int LlmTotalTokens { get; private set; }
+        public double LlmEstimatedCostUsd { get; private set; }
 
         public void Reset(int maxTimelineEntries)
         {
@@ -1287,6 +1393,12 @@ public sealed class ReferenceAgentRunner
             ReconnectSuccesses = 0;
             WsMessagesReceived = 0;
             SnapshotPolls = 0;
+            LlmDecisionCount = 0;
+            LlmPromptTokens = 0;
+            LlmCachedPromptTokens = 0;
+            LlmCompletionTokens = 0;
+            LlmTotalTokens = 0;
+            LlmEstimatedCostUsd = 0d;
             _decisionLatencyMs.Clear();
             _timeline.Clear();
             _maxTimelineEntries = Math.Clamp(maxTimelineEntries, 200, 20_000);
@@ -1300,6 +1412,19 @@ public sealed class ReferenceAgentRunner
         public void RecordReconnectSuccess() => ReconnectSuccesses++;
         public void RecordWsMessage() => WsMessagesReceived++;
         public void RecordSnapshotPoll() => SnapshotPolls++;
+
+        public void RecordLlmUsage(ReferenceAgentLlmUsage usage)
+        {
+            LlmDecisionCount++;
+            LlmPromptTokens += Math.Max(usage.PromptTokens, 0);
+            LlmCachedPromptTokens += Math.Max(usage.CachedPromptTokens, 0);
+            LlmCompletionTokens += Math.Max(usage.CompletionTokens, 0);
+            LlmTotalTokens += Math.Max(usage.TotalTokens, 0);
+            if (usage.EstimatedCostUsd.HasValue && usage.EstimatedCostUsd.Value > 0)
+            {
+                LlmEstimatedCostUsd += usage.EstimatedCostUsd.Value;
+            }
+        }
 
         public void RecordDecisionLatency(double milliseconds)
         {

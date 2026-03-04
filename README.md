@@ -1,51 +1,109 @@
 # Mafia.Server.ReferenceClient
 
-Легковесный reference-клиент (HTTP + WS) для интеграции с API Mafia Server.
-Проект не зависит от внутренних серверных assembly и может быть вынесен отдельно.
+Легковесный клиент для Mafia Server: HTTP, WebSocket, MCP (stdio) и автономный агент.
 
-Дополнительный пошаговый гайд для интеграторов:
-- `tools/Mafia.Server.ReferenceClient/INTEGRATOR_GUIDE.md`
-
-## Режимы запуска
-- `sample` (по умолчанию): демонстрационный REST+WS flow из `Program.cs`.
-- `mcp`: локальный MCP `stdio` сервер (player-only tools).
-- `agent`: автономный player-agent (event-driven loop).
-
-## Что умеет
-- HTTP:
-  - auth/login,
-  - create/join/create-and-join,
-  - room rules (defaults/guide/rules),
-  - rooms list/details/summary/snapshot,
-  - debug access token + debug command gateway.
-- WS:
-  - player stream: `/api/v1/ws?roomSessionToken=...`
-  - snapshot-first / fromSeq reconnect.
+## Что это дает
+- Быстрый запуск без правок C#.
+- Один файл `appsettings.json` для всех настроек.
+- Простые режимы: `sample`, `mcp`, `agent`.
+- Настройка роли и поведения бота через конфиг.
 
 ## Быстрый старт
-1. Поднять backend.
-2. Настроить `reference-client.config.json`.
-3. Запустить:
+1. Поднимите backend.
+2. Заполните `tools/Mafia.Server.ReferenceClient/appsettings.json`.
+3. Запустите проект.
+
+`sample`:
 ```bash
 dotnet run --project tools/Mafia.Server.ReferenceClient
 ```
 
-## MCP запуск (локально, без отдельного деплоя)
+`mcp`:
 ```bash
-dotnet run --project tools/Mafia.Server.ReferenceClient -- --mode mcp --config tools/Mafia.Server.ReferenceClient/reference-client.config.json
+dotnet run --project tools/Mafia.Server.ReferenceClient -- --mode mcp --config tools/Mafia.Server.ReferenceClient/appsettings.json
 ```
 
-Опционально можно переопределить URL:
+`agent`:
 ```bash
-dotnet run --project tools/Mafia.Server.ReferenceClient -- --mode mcp --base-url http://localhost:5000
-```
-или через env:
-```bash
-set REFERENCE_CLIENT_BASE_URL=http://localhost:5000
-dotnet run --project tools/Mafia.Server.ReferenceClient -- --mode mcp
+dotnet run --project tools/Mafia.Server.ReferenceClient -- --mode agent --config tools/Mafia.Server.ReferenceClient/appsettings.json
 ```
 
-### MCP tools (player-only)
+## Простой appsettings (новая схема)
+```json
+{
+  "server": {
+    "url": "https://localhost:7230"
+  },
+  "auth": {
+    "mode": "login",
+    "user": "alice",
+    "password": "alice-pass",
+    "token": ""
+  },
+  "bot": {
+    "role": "joiner",
+    "displayName": "Player",
+    "roomName": "Reference Room",
+    "roomId": "",
+    "playersCount": 4,
+    "preset": "Party",
+    "style": "balanced",
+    "autoReady": true,
+    "autoStartIfHost": true,
+    "maxRuntimeSeconds": 180
+  },
+  "ai": {
+    "enabled": false,
+    "apiKey": "",
+    "quality": "cheap",
+    "baseUrl": "https://api.openai.com",
+    "timeoutMs": 5000,
+    "temperature": 0.2,
+    "maxTokens": 300
+  }
+}
+```
+
+## Опционально: расширенные настройки без дополнительных команд
+- Если рядом с `appsettings.json` есть файл `appsettings.advanced.json`, он автоматически накладывается поверх базового конфига.
+- Это не требует `copy`, `rename` и не требует отдельного `--config`.
+- Базовый сценарий остается тем же: настроил `appsettings.json` и запустил.
+- В репозитории `appsettings.advanced.json` заполнен безопасными дефолтами и не ломает базовый старт.
+
+## Что важно по авторизации
+- `auth.mode = "login"`: используется `auth.user` + `auth.password`.
+- `auth.mode = "token"`: используется `auth.token`.
+- В клиенте больше нет `useDevAccessToken` и нет выдачи debug/admin токенов.
+
+## Как управлять поведением бота
+- `bot.role`: `host` или `joiner`.
+- `bot.style`: `quiet`, `balanced`, `aggressive`.
+- `ai.enabled = false`: rule-based решения (без LLM затрат).
+- `ai.enabled = true`: LLM режим.
+
+Профили качества модели (`ai.quality`):
+- `cheap`: `gpt-4.1-nano` для всего.
+- `balanced`: `nano` по умолчанию + `mini` для голосования.
+- `high`: `gpt-4.1-mini` для всех шаблонов.
+
+Практический порядок для продакта:
+- Начать с `ai.enabled=false`.
+- Затем включить `ai.enabled=true` + `quality=cheap`.
+- Поднимать до `balanced/high` только по результатам QA.
+
+## Настройки для prompt-инженера (без C#)
+Для тонкой настройки можно добавить блок `advanced`:
+- `advanced.prompt.*`: persona, стиль, цели, размер контекста.
+- `advanced.decisionPolicy.*`: что LLM может делать в фазах, тайм-буферы, allow-list команд.
+
+## Контекст, который видит агент
+Агент работает не "вслепую":
+- читает актуальный `snapshot` комнаты,
+- читает поток событий WS,
+- хранит внутренний timeline решений и исходов,
+- применяет command gate (валидность команды по фазе/состоянию).
+
+## MCP tools (player-only)
 - `auth_login`
 - `rooms_list`
 - `room_create`
@@ -54,185 +112,14 @@ dotnet run --project tools/Mafia.Server.ReferenceClient -- --mode mcp
 - `command_send`
 - `ws_pull_events`
 
-Admin tools отсутствуют по design-policy.
+Admin-инструменты в MCP surface не публикуются.
 
-## Agent запуск (host/joiner)
-Пример host-agent:
+## Документация
+- Подробный гайд запуска: `tools/Mafia.Server.ReferenceClient/INTEGRATOR_GUIDE.md`
+- Полный справочник полей: `tools/Mafia.Server.ReferenceClient/APPSETTINGS_FIELD_GUIDE.md`
+- Пример overlay-конфига: `tools/Mafia.Server.ReferenceClient/appsettings.advanced.json`
+
+## Smoke тест
 ```bash
-dotnet run --project tools/Mafia.Server.ReferenceClient -- --mode agent --agent-role host --config tools/Mafia.Server.ReferenceClient/reference-client.config.json
-```
-
-Пример joiner-agent:
-```bash
-dotnet run --project tools/Mafia.Server.ReferenceClient -- --mode agent --agent-role joiner --room-id <roomId> --config tools/Mafia.Server.ReferenceClient/reference-client.config.json
-```
-
-Если `roomId` не передан, joiner ищет lobby-комнату по `agent.roomNameFilter` (или `roomName`) через `rooms_list`.
-
-### Agent роли
-- `host-agent`:
-  - создает комнату,
-  - входит в комнату,
-  - ставит `SetReady`,
-  - отправляет `StartGame`, когда все игроки готовы.
-- `joiner-agent`:
-  - находит/получает `roomId`,
-  - входит в комнату,
-  - ставит `SetReady`,
-  - участвует в голосовании/ночных действиях.
-
-### Agent decision providers (`rules|llm`)
-- `agent.decisionProvider = "Rules"`:
-  - встроенная rule-based стратегия (дефолт).
-- `agent.decisionProvider = "Llm"`:
-  - решения делегируются LLM provider,
-  - при ошибке/таймауте/недоступности автоматически включается fallback на `Rules`.
-
-Минимальный пример LLM-конфига:
-```json
-{
-  "agent": {
-    "decisionProvider": "Llm",
-    "llm": {
-      "provider": "OpenAICompatible",
-      "baseUrl": "https://api.openai.com",
-      "model": "gpt-4.1-mini",
-      "apiKeyEnv": "OPENAI_API_KEY",
-      "timeoutMs": 5000,
-      "temperature": 0.2,
-      "maxTokens": 300
-    }
-  }
-}
-```
-
-Секреты:
-- `llm.apiKeyEnv` поддерживает два режима:
-  - имя env-переменной (например `OPENAI_API_KEY`),
-  - direct key literal (удобно для локальной dev-валидации).
-- Рекомендуемый прод-режим: env-переменная.
-- API key редактируется в диагностике и не логируется в открытом виде.
-
-### Prompt pack и strict decision contract
-- Версия prompt pack: `mcpp-107.v1`.
-- Шаблоны, которые выбираются автоматически:
-  - `Voting`,
-  - `NightActions`,
-  - `Chat`,
-  - `General` (fallback-template).
-- Модель обязана вернуть строго JSON c полями:
-  - `actionType` (`Command|Chat|Skip`),
-  - `commandType` + `payload` (для `Command`),
-  - `chat.channel` + `chat.text` (для `Chat`),
-  - `reason`,
-  - `confidence` (`0..1`).
-- Ответ вне схемы считается invalid и не отправляется в backend:
-  - provider бросает ошибку,
-  - agent автоматически переключается на rule-based fallback.
-- Chat и пользовательский текст маркируются как `untrusted` и санитизируются перед отправкой в модель.
-- Секреты в диагностике редактируются (`[REDACTED]`), включая token/API-key-like значения.
-- В timeline каждого LLM-решения логируются:
-  - `promptVersion`,
-  - `promptTemplate`.
-
-### Agent command gate
-Перед отправкой команд агент проверяет актуальный snapshot:
-- статус/фаза,
-- self state (`alive`, `ready`, `nightAction submitted`),
-- допустимость цели голосования/действия.
-Также действует duplicate guard по фазовому ключу.
-
-Для chat-решений дополнительно применяются rate-gates:
-- `agent.chatDecisionEnabled` — включение/выключение chat-решений,
-- `agent.chatMinIntervalMs` — минимальный интервал между сообщениями,
-- `agent.chatMaxMessagesPerPhase` — лимит сообщений в одной фазе.
-- `agent.decisionRetryBudget` — количество retry-попыток LLM decision перед fallback на rules.
-
-### Agent diagnostics
-`agent` run возвращает метрики:
-- `validCommandRate` / `invalidCommandRate`,
-- `decisionLatencyAvgMs` / `decisionLatencyP95Ms`,
-- `reconnectAttempts` / `reconnectSuccessRate`,
-- `wsMessagesReceived`, `snapshotPolls`.
-
-Структурированная timeline (`eventSeq`, `commandId`, `roomId`, outcome) входит в `result.timeline`.
-
-Опционально создается JSON artifact:
-- включение: `agent.saveDiagnosticsArtifact`,
-- директория: `agent.diagnosticsDirectory`,
-- префикс файла: `agent.artifactFilePrefix`,
-- лимит timeline: `agent.diagnosticsMaxEntries`.
-
-## Конфиг
-`reference-client.config.json` поддерживает 3 режима auth:
-- `accessToken` — использовать уже готовый токен.
-- `useDevAccessToken = true` — получить токен через `/api/v1/debug/access-tokens`.
-- иначе — login через `/api/v1/auth/login` (`userId` + `password`).
-
-Минимальный пример:
-```json
-{
-  "baseUrl": "https://localhost:7230",
-  "accessToken": null,
-  "useDevAccessToken": false,
-  "userId": "alice",
-  "password": "alice-pass",
-  "playersCount": 4,
-  "roomName": "Reference Room",
-  "presetId": "Party",
-  "displayName": "Player",
-  "schemaVersion": 1
-}
-```
-
-## Пример player flow
-```csharp
-using var client = new ReferenceClient(new Uri("https://localhost:7230"));
-var login = await client.LoginAsync(new AuthLoginRequest("alice", "alice-pass"));
-
-var room = await client.CreateRoomAsync(
-    new CreateRoomRequest(4, "Hackathon Room", "Party", null),
-    login.AccessToken);
-
-var join = await client.JoinRoomAsync(
-    room.RoomId,
-    new JoinRoomRequest("Alice"),
-    login.AccessToken);
-
-await using var ws = await client.ConnectPlayerAsync(join.RoomSessionToken);
-var snapshot = await ws.WaitForSnapshotAsync(TimeSpan.FromSeconds(5));
-
-var command = CommandEnvelope.Create(
-    room.RoomId,
-    "SetReady",
-    new { isReady = true },
-    schemaVersion: 1);
-await ws.SendCommandAsync(command);
-```
-
-## WS сообщения
-`ReferenceWebSocketClient` распознает:
-- `SnapshotEnvelope` (player snapshot),
-- `ClientEventEnvelope` (player event),
-- `ErrorEnvelope`.
-
-Полезные методы ожидания:
-- `WaitForSnapshotAsync(...)`
-- `WaitForClientEventAsync(type, ...)`
-- `WaitForErrorAsync(...)`
-
-## Важные правила
-- Для player WS нужен `roomSessionToken` (из `JoinRoom`/`CreateAndJoin`).
-- `fromSeq` позволяет догружать хвост событий после реконнекта.
-- Команды в WS/HTTP gateway должны отправляться в `CommandEnvelope` со `schemaVersion=1`.
-- MCP режим работает только на player-domain surface.
-
-## Ошибки
-- Неуспешный HTTP ответ кидает `HttpRequestException` с `StatusCode` и payload.
-- WS ошибки приходят как `ErrorEnvelope`.
-
-## Проверка изменений
-Рекомендованный smoke:
-```bash
-dotnet test tests/Mafia.Server.Integration.Tests --filter ReferenceClientContractTests
+dotnet test src/Games/Mafia/Mafia.Server.Integration.Tests/Mafia.Server.Integration.Tests.csproj --filter ReferenceClient
 ```
